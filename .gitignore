@@ -1,0 +1,11 @@
+/bin/
+/obj/
+*.user
+*.dll
+*.exe
+*.obj
+*.stl
+*.ply
+*.zip
+*.log
+.vs/
