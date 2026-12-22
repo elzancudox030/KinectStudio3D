@@ -20,14 +20,19 @@ partial class Studio
     long lastFrame,lastStats,lastSent,retry;
     int frames;
 
-    internal Studio(EventWaitHandle restoreEvent,string queue)
+    internal Studio(EventWaitHandle restoreEvent,string queue,string profileFolder=null)
     {
         wake=restoreEvent;
         channel=queue;
+        InitializeLooks(profileFolder);
         LayoutWindow();
+        SetupInspector();
         Shown+=delegate { SelectMode(Mode.RGB); timer.Start(); };
         timer.Tick+=delegate { TickFrame(); };
         FormClosed+=delegate {
+            SaveChanges();
+            writeDelay.Dispose();
+            tips.Dispose();
             timer.Stop();
             tray.Visible=false;
             tray.Dispose();
@@ -56,12 +61,14 @@ partial class Studio
     }
     void ExitStudio() { exiting=true; Close(); }
 
-    void SelectMode(Mode next)
+    void SelectMode(Mode next,bool refreshGroups=true)
     {
+        SaveChanges();
+        dirty=false;
         mode=next;
         dragging=frozen=ready=false;
         screen.Image=null;
-        view.Limit=mode==Mode.Scanner?(int)cutoff.Value:4000;
+        Configure();
         view.Info="";
         info.Text="";
         fps.Text="Conectando…";
@@ -73,6 +80,7 @@ partial class Studio
             frames=0;
             UpdateControls();
         } catch(Exception e) { Error(e.Message); }
+        if(refreshGroups) SetGroups();
     }
     void TryConnect()
     {
@@ -163,7 +171,8 @@ partial class Studio
             if(dialog.ShowDialog(this)!=DialogResult.OK || !frozen || mode!=Mode.Scanner) return;
             try {
                 UseWaitCursor=true;
-                var scan=new Scan(sensor.XYZ,view.Region,view.Limit,2);
+                var scan=new Scan(sensor.XYZ,view.Region,view.Limit,Current.Step,Current.Near,
+                    Current.Jump,Current.Base,Current.Relief);
                 scan.Save(dialog.FileName);
                 hint.Text=String.Format("Guardado · {0:N0} puntos de origen · {1}",scan.Points.Count,Path.GetFileName(dialog.FileName));
             } catch(Exception ex) { MessageBox.Show(this,ex.Message,"No se pudo exportar"); }

@@ -68,17 +68,71 @@ static class Tests
         }
     }
 
+    static void Customization()
+    {
+        var f=new Filters();
+        var p=new Look();
+        int[] data=new int[Sensor.N];
+        data[0]=0xff0000;
+        data[639]=0x123456;
+        f.Set(p); f.Apply(data,null);
+        Check(data[0]==0xff0000 && data[639]==0x123456,"Neutral image");
+        p.Mirror=1;
+        f.Set(p); f.Apply(data,null);
+        Check(data[0]==0x123456 && data[639]==0xff0000,"Mirror");
+        p.Mirror=0; p.Saturation=0;
+        f.Set(p); f.Apply(data,null);
+        Check(data[639]==0x363636,"Grayscale");
+        p.Near=3500; p.Far=1700; p.Normalize("Near");
+        Check(p.Far==3501,"Depth range");
+        p.Palette=5; p.IRPalette=5;
+        f.Set(p);
+        Check(f.Depth[3500]==p.CloseColor && f.Depth[3501]==p.FarColor,"Custom depth");
+        Check(f.IR[0]==p.IRLow && f.IR[255]==p.IRHigh,"Custom IR");
+        p=new Look {Mask=1,HD=1,Blur=1,BlurRadius=42,AutoLight=60,AutoWhite=60};
+        p.Normalize("Mask");
+        Check(p.HD==0 && p.Mask==1,"Mask / HD");
+        f.Set(p);
+        Array.Clear(data,0,data.Length);
+        data[0]=0xffffff;
+        f.Apply(data,new DepthImagePoint[Sensor.N]);
+        Check(data[0]>0 && data[0]<0xffffff && data[639]==0,"Blur");
+        string path=Path.GetTempFileName();
+        try {
+            p.Save(path,Mode.RGB);
+            var loaded=Look.Load(path,Mode.RGB);
+            foreach(var field in Look.Fields)
+                Check(field.GetValue(p).Equals(field.GetValue(loaded)),field.Name);
+            try { Look.Load(path,Mode.Scanner); throw new Exception("Wrong mode accepted"); }
+            catch(InvalidDataException) {}
+            File.AppendAllText(path,"Gamma=0");
+            try { Look.Load(path,Mode.RGB); throw new Exception("Bad gamma accepted"); }
+            catch(InvalidDataException) {}
+        } finally {File.Delete(path);}
+        Console.WriteLine("{0} settings, palettes, color, mirror and profile validation OK",Look.Fields.Length);
+    }
+
     static void Hardware()
     {
         using(var s=new Sensor())
         using(var v=new Viewer())
         using(var test=new VirtualCamera("KinectTest-"+Guid.NewGuid())) {
-            foreach(Mode m in new[]{Mode.RGB,Mode.Infrared,Mode.Depth,Mode.Measure,Mode.Cloud,Mode.Scanner,Mode.Skeleton,Mode.RGB}) {
+            int rgb=0;
+            foreach(Mode m in new[]{Mode.RGB,Mode.Infrared,Mode.Depth,Mode.Measure,Mode.Cloud,Mode.Scanner,Mode.Skeleton,Mode.RGB,Mode.RGB}) {
                 try {
+                    if(m==Mode.RGB) rgb++;
+                    s.Options=new Look {IRPalette=1,Seated=1,Mask=rgb==2?1:0,HD=rgb==3?1:0,
+                        MaskFar=4000,Feather=20,Contrast=112,Sharpen=18};
+                    v.Configure(s.Options);
                     s.Start(m);
                     int frames=0;
                     for(int i=0;i<60 && frames<15;i++) {
                         if (!s.Read(m,v.Pixels,200)) continue;
+                        if(s.HD && frames==5) {
+                            s.Options.Scale=200;s.Options.PanX=100;s.Options.PanY=100;
+                            s.Options.Mirror=1;s.Options.Flip=1;
+                            v.Configure(s.Options);
+                        }
                         v.Draw(s,m);
                         test.Send(v.Pixels,frames*33333333L);
                         frames++;
@@ -86,6 +140,12 @@ static class Tests
                     int colors=v.Pixels.Where((p,i)=>i%101==0).Distinct().Count();
                     Console.WriteLine("{0}: frames={1} colors={2} valid={3} {4}",m,frames,colors,s.Valid,v.Info);
                     Check(frames>0 && colors>1,"Empty frame");
+                    if(s.HD) {Check(frames>5,"HD crop");Console.WriteLine("1280 x 960 and zoom OK");}
+                    if(s.Options.Mask==1) {
+                        int mapped=s.Mask.Count(z=>z.Depth>=800 && z.Depth<=4000);
+                        Console.WriteLine("Aligned RGB and depth: {0} valid samples",mapped);
+                        Check(mapped>0 && v.Pixels.Contains(s.Options.Key),"Depth mask");
+                    }
                     if (m==Mode.Scanner) {
                         var scan=new Scan(s.XYZ,v.Region,4000,2);
                         Check(scan.Points.Count>0,"Scan");
@@ -98,6 +158,7 @@ static class Tests
     [STAThread] static void Main(string[] args) {
         Geometry();
         Output();
+        Customization();
         Console.WriteLine("Geometry, STL topology, measurement and NV12 tests passed");
         if(args.Contains("--icon")) {
             using(var icon=Studio.CameraIcon())
@@ -115,8 +176,9 @@ partial class Studio
     internal static void TestWindow()
     {
         System.Windows.Forms.Application.EnableVisualStyles();
+        string temp=Path.Combine(Path.GetTempPath(),"KinectTest-"+Guid.NewGuid().ToString("N"));
         using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset))
-        using(var app=new Studio(signal,"StudioTest-"+Guid.NewGuid()))
+        using(var app=new Studio(signal,"StudioTest-"+Guid.NewGuid(),temp))
         using(var check=new System.Windows.Forms.Timer {Interval=250}) {
             app.notified=true;
             int phase=0, attempts=0;
@@ -127,6 +189,23 @@ partial class Studio
                     if(!app.active) throw new Exception(app.hint.Text);
                     if(!app.ready || app.camera==null) return;
                     if(phase==0) {
+                        for(int i=0;i<app.section.Items.Count;i++) app.section.SelectedIndex=i;
+                        app.section.SelectedIndex=0;
+                        var slider=app.dials.Controls.OfType<System.Windows.Forms.TrackBar>().First();
+                        slider.Value=146;
+                        if(app.Current.Saturation!=146) throw new Exception("Slider");
+                        app.ResetGroup();
+                        if(app.Current.Saturation!=100) throw new Exception("Reset group");
+                        app.preset.SelectedIndex=4;
+                        app.ApplyPreset();
+                        if(app.Current.Contrast!=118) throw new Exception("Preset");
+                        app.section.SelectedItem="Fondo RGB";
+                        app.dials.Controls.OfType<System.Windows.Forms.CheckBox>().Single().Checked=true;
+                        if(app.sensor.Mask==null) throw new Exception("RGB mask toggle");
+                        app.Current.Blur=1;
+                        app.Changed("Blur");
+                        app.Current.MaskFar=4000;
+                        app.Changed("MaskFar");
                         before=app.lastSent;
                         app.Close();
                         if(app.Visible || !app.tray.Visible) throw new Exception("Tray");
@@ -138,6 +217,7 @@ partial class Studio
                         Console.WriteLine("Tray, background frames and restore OK");
                         app.tabs[5].PerformClick();
                     } else if(phase==3) {
+                        if(app.Current.Contrast!=100) throw new Exception("Per-mode settings");
                         app.capture.PerformClick();
                         if(!app.frozen || !app.save.Enabled) throw new Exception("Capture");
                         app.capture.PerformClick();
@@ -160,5 +240,17 @@ partial class Studio
             check.Start();
             System.Windows.Forms.Application.Run(app);
         }
+        using(var reopened=new Studio(null,"StudioTest-"+Guid.NewGuid(),temp)) {
+            if(reopened.Current.Contrast!=118 || reopened.Current.Mask!=1 || reopened.Current.Blur!=1)
+                throw new Exception("Persisted RGB values");
+            reopened.tray.Dispose();
+            reopened.view.Dispose();
+            reopened.writeDelay.Dispose();
+            reopened.tips.Dispose();
+            reopened.menu.Dispose();
+        }
+        File.Delete(Path.Combine(temp,"RGB.k3d"));
+        Directory.Delete(temp);
+        Console.WriteLine("Reopened with saved settings OK");
     }
 }

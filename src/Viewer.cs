@@ -12,7 +12,14 @@ sealed class Viewer : IDisposable
     readonly GCHandle pin;
     readonly Font label=new Font("Segoe UI",12,FontStyle.Bold);
     readonly float[] zbuffer=new float[Sensor.N];
-    readonly int[] palette=new int[4096];
+    readonly Filters filters=new Filters();
+    Look p;
+    internal void Configure(Look options) {
+        p=options;
+        Limit=p.Far;
+        filters.Set(p);
+        Yaw=p.Yaw*Math.PI/180; Pitch=p.Pitch*Math.PI/180; Zoom=p.Zoom/100.0;
+    }
     internal Point A=new Point(320,240), B=new Point(-1,-1);
     internal Rectangle Region=new Rectangle(0,0,640,480);
     internal double Yaw, Pitch, Zoom=1;
@@ -23,27 +30,29 @@ sealed class Viewer : IDisposable
     {
         pin=GCHandle.Alloc(Pixels,GCHandleType.Pinned);
         Image=new Bitmap(640,480,640*4,PixelFormat.Format32bppRgb,pin.AddrOfPinnedObject());
-        int[] colors={0xffa653,0xffdc70,0x47ebc2,0x209fc7,0x425db0,0x432972};
-        for(int i=0;i<palette.Length;i++) {
-            double p=Math.Min(4.999,Math.Max(0,i-800)/640.0);
-            int k=(int)p;
-            for(int shift=0;shift<24;shift+=8) {
-                int u=(colors[k]>>shift)&255,v=(colors[k+1]>>shift)&255;
-                palette[i]|=((int)(u+(v-u)*(p-k)))<<shift;
-            }
-        }
+        Configure(new Look());
+    }
+    internal void Draw(Sensor s,Mode mode)
+    {
+        if(mode==Mode.Infrared && p.IRPalette!=0)
+            for(int i=0;i<Pixels.Length;i++) Pixels[i]=filters.IR[Pixels[i]&255];
+        Render(s,mode);
+        filters.Apply(Pixels,s.Mask,s.HD);
     }
 
-    internal void Draw(Sensor s,Mode mode)
+    void Render(Sensor s,Mode mode)
     {
         Info="";
         if (mode==Mode.RGB || mode==Mode.Infrared) return;
         if (mode==Mode.Cloud) { Cloud(s); return; }
+        int count=0;
         for(int i=0;i<Pixels.Length;i++) {
             int z=s.Depth[i].Depth;
-            Pixels[i]=s.Depth[i].IsKnownDepth && z<=Limit && z>0 ? palette[z] : 0x0b111d;
+            bool valid=s.Depth[i].IsKnownDepth && z<=Limit && z>=p.Near;
+            if(valid) count++;
+            Pixels[i]=valid && (mode!=Mode.Skeleton || p.ShowDepth!=0) ? filters.Depth[z] : p.Background;
         }
-        Info=String.Format("{0:N0} puntos válidos",s.Valid);
+        Info=String.Format("{0:N0} puntos válidos",count);
         if(mode==Mode.Depth) return;
         using(var g=Graphics.FromImage(Image)) {
             g.SmoothingMode=SmoothingMode.AntiAlias;
@@ -67,19 +76,29 @@ sealed class Viewer : IDisposable
         return Math.Sqrt(x*x+y*y+z*z);
     }
 
+    string FormatLength(double m) {
+        switch(p.Unit) {
+            case 0: return String.Format("{0:F0} mm",m*1000);
+            case 1: return String.Format("{0:F1} cm",m*100);
+            case 2: return String.Format("{0:F3} m",m);
+            default: return String.Format("{0:F2} in",m/0.0254);
+        }
+    }
+    bool ValidZ(float z) {return z*1000>=p.Near && z*1000<=Limit;}
     void Measure(Graphics g,Sensor s)
     {
         bool pair=B.X>=0;
-        if(pair) using(var pen=new Pen(Color.White,2)) g.DrawLine(pen,A,B);
+        if(pair) using(var pen=new Pen(Look.Paint(p.Marker),p.Line)) g.DrawLine(pen,A,B);
         var a=s.XYZ[A.X+640*A.Y];
-        Info=a.Z>0 ? String.Format("A · profundidad {0:F3} m",a.Z) : "A · sin lectura";
+        Info=ValidZ(a.Z) ? "A · profundidad "+FormatLength(a.Z) : "A · sin lectura";
         Marker(g,A,"A");
         if(pair) {
             var b=s.XYZ[B.X+640*B.Y];
             Marker(g,B,"B");
-            if (a.Z>0 && b.Z>0) Info=String.Format("A ↔ B   {0:F1} cm",100*Distance(a,b));
+            if (ValidZ(a.Z) && ValidZ(b.Z)) Info="A ↔ B   "+FormatLength(Distance(a,b));
             else Info="Sin datos en A o B";
         }
+        if(p.ShowValue==0) return;
         g.FillRectangle(Brushes.Black,12,432,280,36);
         g.DrawString(Info,label,Brushes.White,21,438);
     }
@@ -87,7 +106,7 @@ sealed class Viewer : IDisposable
     {
         int x=point.X,y=point.Y;
         g.FillEllipse(Brushes.Black,x-8,y-8,16,16);
-        g.DrawEllipse(Pens.White,x-8,y-8,16,16);
+        using(var ring=new Pen(Look.Paint(p.Marker),2)) g.DrawEllipse(ring,x-8,y-8,16,16);
         g.FillEllipse(Brushes.White,x-3,y-3,6,6);
         int tx=x>595?x-32:x+10, ty=Math.Max(0,y-26);
         g.FillRectangle(Brushes.Black,tx,ty,22,24);
@@ -100,8 +119,9 @@ sealed class Viewer : IDisposable
     void Skeletons(Graphics g,Sensor s)
     {
         Tracked=0;
-        using(var line=new Pen(Color.White,4))
-        using(var inferred=new Pen(Color.FromArgb(185,255,219,116),2)) {
+        using(var line=new Pen(Look.Paint(p.Bone),p.Width))
+        using(var dot=new SolidBrush(Look.Paint(p.Joint)))
+        using(var inferred=new Pen(Look.Paint(p.Estimated),Math.Max(1,p.Width/2))) {
             foreach(var body in s.Bodies) {
                 if(body==null || body.TrackingState!=SkeletonTrackingState.Tracked) continue;
                 Tracked++;
@@ -109,15 +129,15 @@ sealed class Viewer : IDisposable
                 for(int i=0;i<20;i++) {
                     var j=body.Joints[(JointType)i];
                     if(j.TrackingState==JointTrackingState.NotTracked) continue;
-                    var p=s.Device.CoordinateMapper.MapSkeletonPointToDepthPoint(j.Position,Sensor.DepthFormat);
-                    joints[i]=new Point(p.X,p.Y);
+                    var pos=s.Device.CoordinateMapper.MapSkeletonPointToDepthPoint(j.Position,Sensor.DepthFormat);
+                    joints[i]=new Point(pos.X,pos.Y);
                     int parent=Parent[i];
                     if (parent>=0 && body.Joints[(JointType)parent].TrackingState!=JointTrackingState.NotTracked) {
                         bool strong=j.TrackingState==JointTrackingState.Tracked &&
                                     body.Joints[(JointType)parent].TrackingState==JointTrackingState.Tracked;
                         g.DrawLine(strong?line:inferred,joints[i],joints[parent]);
                     }
-                    g.FillEllipse(Brushes.OrangeRed,p.X-5,p.Y-5,10,10);
+                    if(p.Radius>0) g.FillEllipse(dot,pos.X-p.Radius,pos.Y-p.Radius,2*p.Radius,2*p.Radius);
                 }
             }
         }
@@ -130,25 +150,28 @@ sealed class Viewer : IDisposable
         int n=0;
         double center=0;
         for(int i=0;i<Pixels.Length;i++) {
-            Pixels[i]=0x0a101b;
+            Pixels[i]=p.Background;
             zbuffer[i]=float.MaxValue;
-            if (s.XYZ[i].Z>0 && s.XYZ[i].Z*1000<=Limit) {center+=s.XYZ[i].Z; n++;}
+            if (ValidZ(s.XYZ[i].Z)) {center+=s.XYZ[i].Z; n++;}
         }
         if(n==0) {Info="Sin puntos en el rango"; return;}
         center/=n;
         double scale=520*Zoom/center;
-        for(int y=0;y<480;y+=2) for(int x=0;x<640;x+=2) {
+        for(int y=0;y<480;y+=p.Density) for(int x=0;x<640;x+=p.Density) {
             int i=y*640+x;
-            var p=s.XYZ[i];
-            if(!(p.Z>0 && p.Z*1000<=Limit)) continue;
-            double u=p.X*cy+(p.Z-center)*sy, v=(p.Z-center)*cy-p.X*sy;
-            int a=(int)(320+u*scale), b=(int)(240-(p.Y*cp-v*sp)*scale);
-            if(a<0 || a>=639 || b<0 || b>=479) continue;
-            int k=b*640+a;
-            float z=(float)(p.Y*sp+v*cp);
-            if(z>=zbuffer[k]) continue;
-            zbuffer[k]=z;
-            Pixels[k]=Pixels[k+1]=Pixels[k+640]=Pixels[k+641]=palette[s.Depth[i].Depth];
+            var point=s.XYZ[i];
+            if(!ValidZ(point.Z)) continue;
+            double u=point.X*cy+(point.Z-center)*sy, v=(point.Z-center)*cy-point.X*sy;
+            int a=(int)(320+u*scale), b=(int)(240-(point.Y*cp-v*sp)*scale);
+            if(a<0 || a>640-p.Dot || b<0 || b>480-p.Dot) continue;
+            float z=(float)(point.Y*sp+v*cp);
+            int color=filters.Depth[s.Depth[i].Depth];
+            for(int dy=0;dy<p.Dot;dy++) for(int dx=0;dx<p.Dot;dx++) {
+                int k=(b+dy)*640+a+dx;
+                if(z>=zbuffer[k]) continue;
+                zbuffer[k]=z;
+                Pixels[k]=color;
+            }
         }
         Info=String.Format("{0:N0} puntos  ·  {1:F1}×",n,Zoom);
     }

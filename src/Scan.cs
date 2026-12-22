@@ -25,8 +25,10 @@ sealed class Scan
     readonly int[] grid;
     readonly int width, height;
     float far;
-    internal Scan(SkeletonPoint[] xyz, Rectangle region, int limit, int step)
+    readonly int jump,baseHeight,relief;
+    internal Scan(SkeletonPoint[] xyz, Rectangle region, int limit, int step, int near=800, int maxJump=45, int thickness=3, int heightPercent=100)
     {
+        jump=maxJump; baseHeight=thickness; relief=heightPercent;
         width = (region.Width + step - 1) / step;
         height = (region.Height + step - 1) / step;
         grid = new int[width * height];
@@ -34,7 +36,7 @@ sealed class Scan
             int x=region.Left + (i%width)*step, y=region.Top + (i/width)*step;
             SkeletonPoint p=xyz[y*640+x];
             grid[i]=-1;
-            if (!(p.Z > 0 && p.Z * 1000 <= limit) || float.IsInfinity(p.X) || float.IsInfinity(p.Y)
+            if (!(p.Z * 1000 >= near && p.Z * 1000 <= limit) || float.IsInfinity(p.X) || float.IsInfinity(p.Y)
                 || float.IsNaN(p.X) || float.IsNaN(p.Y)) continue;
             far=Math.Max(far, p.Z*1000);
             grid[i]=Points.Count;
@@ -50,7 +52,7 @@ sealed class Scan
     {
         if (a<0 || b<0 || c<0) return;
         Vertex u=Points[a], v=Points[b], w=Points[c];
-        if (Math.Max(u.Z,Math.Max(v.Z,w.Z))-Math.Min(u.Z,Math.Min(v.Z,w.Z))>45) return;
+        if (Math.Max(u.Z,Math.Max(v.Z,w.Z))-Math.Min(u.Z,Math.Min(v.Z,w.Z))>jump) return;
         float cross=(v.X-u.X)*(w.Y-u.Y)-(v.Y-u.Y)*(w.X-u.X);
         if (Math.Abs(cross)>0.001f) Faces.Add(cross>0 ? new Face(a,b,c) : new Face(a,c,b));
     }
@@ -104,7 +106,7 @@ sealed class Scan
         var v=new Vertex[n*2];
         for(int i=0;i<n;i++) {
             float x=(i%width)*spacing, y=(height-1-i/width)*spacing;
-            v[i]=new Vertex(x,y,3+(grid[i]<0?0:far+Points[grid[i]].Z));
+            v[i]=new Vertex(x,y,baseHeight+(grid[i]<0?0:(far+Points[grid[i]].Z)*relief/100f));
             v[i+n]=new Vertex(x,y,0);
         }
         using(var w=new BinaryWriter(File.Create(path))) {

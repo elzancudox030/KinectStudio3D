@@ -8,4 +8,5 @@
 *.ply
 *.zip
 *.log
+*.k3d
 .vs/

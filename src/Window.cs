@@ -11,8 +11,8 @@ partial class Studio : Form
     static readonly string[] Names={"Cámara RGB","Infrarrojo","Profundidad","Esqueleto","Nube de puntos","Escáner 3D","Medición"};
     static readonly string[] Tips={
         "Elige OBS Virtual Camera en Discord. Puedes cerrar esta ventana y seguir en la llamada.",
-        "Imagen monocroma con luz infrarroja. El brillo se ajusta automáticamente. No mide temperatura.",
-        "Naranja indica cerca, violeta indica lejos. Las zonas oscuras no tienen una lectura válida.",
+        "Luz infrarroja reflejada. Usa Ajustes para elegir el rango de brillo y la paleta.",
+        "En Ajustes puedes elegir la paleta, el color sin lectura y el intervalo de distancias.",
         "Colócate de pie a unos 2 m, con el cuerpo entero a la vista. Las líneas finas son estimaciones.",
         "Arrastra para girar y usa la rueda para acercar. Doble clic para restablecer la vista.",
         "Arrastra para recortar. Doble clic para borrar el recorte. Ajusta el fondo y mantén quieto el objeto.",
@@ -115,7 +115,7 @@ partial class Studio : Form
             if(screen.ClientRectangle.Contains(screen.PointToClient(Cursor.Position))) ZoomCloud(e.Delta);
         };
         screen.DoubleClick+=delegate {
-            if(mode==Mode.Cloud) {view.Yaw=view.Pitch=0;view.Zoom=1;}
+            if(mode==Mode.Cloud) {view.Yaw=view.Pitch=0;view.Zoom=1;StorePose();}
             if(mode==Mode.Scanner && !frozen) {view.Region=new Rectangle(0,0,640,480);dragging=false;}
         };
         Caption("SALIDA DE VÍDEO",22,422,208,20,11,Muted,true);
@@ -134,7 +134,12 @@ partial class Studio : Form
         cutoff.Value=4000;
         cutoff.BackColor=PanelColor;
         cutoff.ForeColor=Color.White;
-        cutoff.ValueChanged+=delegate { view.Limit=(int)cutoff.Value; };
+        cutoff.ValueChanged+=delegate {
+            if(mode==Mode.Scanner && Current.Far!=(int)cutoff.Value) {
+                Current.Far=(int)cutoff.Value;
+                Changed("Far");
+            }
+        };
         Controls.Add(cutoff);
         capture=ActionButton("Capturar",690,590,94,36,CaptureScan);
         save=ActionButton("Exportar",791,590,97,36,Export);
@@ -148,7 +153,10 @@ partial class Studio : Form
 
     void ZoomCloud(int delta)
     {
-        if(mode==Mode.Cloud) view.Zoom=Math.Max(0.2,Math.Min(7,view.Zoom*Math.Pow(1.12,delta/120.0)));
+        if(mode==Mode.Cloud) {
+            view.Zoom=Math.Max(0.2,Math.Min(7,view.Zoom*Math.Pow(1.12,delta/120.0)));
+            StorePose();
+        }
     }
     void MouseStart(object sender,MouseEventArgs e)
     {
@@ -172,6 +180,7 @@ partial class Studio : Form
         if(mode==Mode.Cloud) {
             view.Yaw=startYaw+(e.X-origin.X)*0.01;
             view.Pitch=startPitch+(e.Y-origin.Y)*0.01;
+            StorePose();
         } else if(mode==Mode.Scanner && !frozen) {
             var rect=Rectangle.Intersect(Rectangle.FromLTRB(Math.Min(origin.X,e.X),Math.Min(origin.Y,e.Y),
                 Math.Max(origin.X,e.X)+1,Math.Max(origin.Y,e.Y)+1),new Rectangle(0,0,640,480));
